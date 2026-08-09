@@ -4,7 +4,18 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { DEFAULTS, hardFindings, loadConfig, orderFrontier, rollupVerdict, slotFor, slug } from "../ralph.mjs";
+import {
+  DEFAULTS,
+  clip,
+  hardFindings,
+  loadConfig,
+  orderFrontier,
+  renderEvent,
+  rollupVerdict,
+  slotFor,
+  slug,
+  toolTarget,
+} from "../ralph.mjs";
 
 const issue = (number, { blocked_by = 0, blocking = 0, assignees = [], labels = [], title = `Ticket ${number}` } = {}) => ({
   number,
@@ -92,6 +103,30 @@ test("the reviewer's finding count is read from the last sentinel", () => {
 
 test("a reviewer that never reports a count fails the ticket", () => {
   assert.throws(() => hardFindings("looks good to me!", "review"), /never reported a finding count/);
+});
+
+test("the stream renderer collects assistant text and the final result", () => {
+  const said = [];
+  renderEvent(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "working on it" }] } }), said);
+  renderEvent(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", input: {} }] } }), said);
+  renderEvent(JSON.stringify({ type: "result", subtype: "success", result: "RALPH_REVIEW_HARD_FINDINGS: 3", num_turns: 12 }), said);
+  assert.deepEqual(said, ["working on it", "RALPH_REVIEW_HARD_FINDINGS: 3"]);
+  assert.equal(hardFindings(said.join("\n"), "review"), 3);
+});
+
+test("the stream renderer survives a non-JSON line without dying mid-run", () => {
+  const said = [];
+  assert.doesNotThrow(() => renderEvent("not json at all", said));
+  assert.doesNotThrow(() => renderEvent(JSON.stringify({ type: "system", subtype: "init" }), said));
+  assert.deepEqual(said, []);
+});
+
+test("tool lines show the most useful argument, never a file body", () => {
+  assert.equal(toolTarget({ file_path: "server/src/app.ts", content: "x".repeat(5000) }), "server/src/app.ts");
+  assert.equal(toolTarget({ command: "npm test" }), "npm test");
+  assert.equal(toolTarget({}), "");
+  assert.equal(clip("a\n  b   c", 80), "a b c");
+  assert.equal(clip("abcdef", 4), "abc…");
 });
 
 test("config merges per-phase overrides onto the defaults", () => {

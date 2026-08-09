@@ -61,8 +61,25 @@ and gains `needs-human`, a comment records the phase and reason, any PR is left 
 assignee is cleared — and **the loop moves to the next ticket**. One bad ticket doesn't
 stop the other seven. `needs-human` is created automatically if the repo lacks it.
 
-Full agent output streams to your terminal and is teed to `.git/ralph/<issue>/<phase>.log` —
-inside `.git`, so it never dirties the tree and needs no gitignore entry.
+## Watching it work
+
+Agents run with `--output-format stream-json`, so you get a line per tool call as it happens:
+
+```
+ralph #38 implement (opus, effort high)
+  → Read server/src/app.ts
+  → Edit shared/src/character.ts
+  → Bash npm run typecheck
+ralph agent done · 84 turns · $6.41
+```
+
+This matters more than it looks: `claude -p` with the default text format prints **nothing**
+until the agent is completely finished, which on a large ticket is twenty silent minutes with
+no way to tell a working run from a hung one.
+
+Raw NDJSON is teed to `.git/ralph/<issue>/<phase>.jsonl` (and the check command's output to
+`.git/ralph/<issue>/check.log`) — inside `.git`, so it never dirties the tree and needs no
+gitignore entry.
 
 ## Models
 

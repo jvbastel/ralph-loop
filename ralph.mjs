@@ -67,7 +67,10 @@ function must(cmd, args, opts = {}) {
 
 // Streams to the terminal live and tees into a log file, returning everything
 // it saw so the caller can grep a sentinel or quote a tail on failure.
-function stream(cmd, args, { cwd, logPath, input, shell } = {}) {
+// `onLine` splits stdout into whole lines and hands them over instead of
+// echoing — that's how the NDJSON from `claude --output-format stream-json`
+// becomes readable progress. Without it, stdout is echoed as it arrives.
+function stream(cmd, args, { cwd, logPath, input, shell, onLine } = {}) {
   const useShell = shell ?? WIN;
   return new Promise((done) => {
     const child = spawn(cmd, useShell && WIN ? args.map(quote) : args, {
@@ -77,11 +80,19 @@ function stream(cmd, args, { cwd, logPath, input, shell } = {}) {
     });
     const sink = logPath ? createWriteStream(logPath) : null;
     let captured = "";
+    let partial = "";
     const tee = (chunk, out) => {
       const text = chunk.toString();
       captured += text;
-      out.write(text);
       sink?.write(text);
+      if (!onLine || out !== process.stdout) {
+        out.write(text);
+        return;
+      }
+      partial += text;
+      const lines = partial.split("\n");
+      partial = lines.pop() ?? "";
+      for (const line of lines) if (line.trim()) onLine(line);
     };
     child.stdout.on("data", (c) => tee(c, process.stdout));
     child.stderr.on("data", (c) => tee(c, process.stderr));
@@ -336,14 +347,73 @@ function tail(text, lines) {
 async function runAgent(phase, cfg, ticket, ctx, prompt) {
   const slot = slotFor(cfg, phase, ticket);
   say(`#${ticket.number} ${phase} ${C.dim}(${slot.model}, effort ${slot.effort})${C.off}`);
-  const { code, output } = await stream(
+
+  // `-p` with the default text format prints nothing until the agent is
+  // finished, which on a big ticket is twenty silent minutes. NDJSON gives a
+  // line per tool call, so the run visibly breathes.
+  const said = [];
+  const { code } = await stream(
     "claude",
-    ["-p", "--model", slot.model, "--effort", slot.effort, "--dangerously-skip-permissions"],
-    { cwd: ctx.repoRoot, logPath: join(ctx.logDir, `${phase}.log`), input: prompt },
+    [
+      "-p",
+      "--model",
+      slot.model,
+      "--effort",
+      slot.effort,
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--dangerously-skip-permissions",
+    ],
+    {
+      cwd: ctx.repoRoot,
+      logPath: join(ctx.logDir, `${phase}.jsonl`),
+      input: prompt,
+      onLine: (line) => renderEvent(line, said),
+    },
   );
   if (code !== 0) throw new TicketFailure(phase, `the agent exited ${code}`);
   sweepUncommitted(phase, ctx);
-  return output;
+  return said.join("\n");
+}
+
+const clip = (text, max) => {
+  const flat = String(text).replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
+
+// The most useful single argument to show per tool — a path beats a 400-line
+// file body every time.
+function toolTarget(input = {}) {
+  const salient = input.file_path ?? input.path ?? input.command ?? input.pattern ?? input.url ?? input.skill ?? input.prompt;
+  return salient ? clip(salient, 90) : "";
+}
+
+function renderEvent(line, said) {
+  let ev;
+  try {
+    ev = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (ev.type === "assistant") {
+    for (const block of ev.message?.content ?? []) {
+      if (block.type === "text" && block.text.trim()) {
+        said.push(block.text);
+        console.log(`  ${C.dim}${clip(block.text, 220)}${C.off}`);
+      } else if (block.type === "tool_use") {
+        console.log(`  ${C.dim}→ ${block.name}${C.off} ${C.dim}${toolTarget(block.input)}${C.off}`);
+      }
+    }
+    return;
+  }
+  if (ev.type === "result") {
+    if (ev.result) said.push(ev.result);
+    const cost = typeof ev.total_cost_usd === "number" ? ` · $${ev.total_cost_usd.toFixed(2)}` : "";
+    const turns = ev.num_turns != null ? ` · ${ev.num_turns} turns` : "";
+    if (ev.subtype === "success") note(`agent done${turns}${cost}`);
+    else warn(`agent ended: ${ev.subtype}${turns}${cost}`);
+  }
 }
 
 // An agent that edits and forgets to commit would have its work silently
@@ -672,4 +742,4 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   });
 }
 
-export { slug, slotFor, rollupVerdict, hardFindings, loadConfig, orderFrontier, DEFAULTS };
+export { slug, slotFor, rollupVerdict, hardFindings, loadConfig, orderFrontier, renderEvent, toolTarget, clip, DEFAULTS };
