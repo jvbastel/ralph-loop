@@ -1,0 +1,19 @@
+{
+  "name": "ralph-loop",
+  "version": "0.1.0",
+  "description": "Take a ready GitHub issue, implement it, review it, ship it. Repeat until the frontier is empty.",
+  "type": "module",
+  "bin": {
+    "ralph-loop": "./ralph.mjs"
+  },
+  "files": [
+    "ralph.mjs"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}
